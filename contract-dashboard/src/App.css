@@ -1,0 +1,7 @@
+.dashboard { padding: 30px; background-color: #f4f7f6; min-height: 100vh; font-family: sans-serif; }
+.header { display: flex; justify-content: space-between; border-bottom: 3px solid #003366; margin-bottom: 20px; padding-bottom: 10px; color: #003366; }
+.badge { background: #d32f2f; color: white; padding: 10px 20px; border-radius: 50px; font-weight: bold; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 20px; }
+.card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+.EXPIRATION { border-top: 8px solid #ffa000; }
+.HIGH_AMOUNT { border-top: 8px solid #d32f2f; }

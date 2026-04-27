@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+sqlalchemy
+pymysql
+python-multipart
+paddleocr 
+paddlepaddle 
+pytesseract 
+pdf2image 
+transformers 
+torch 
+python-multipart
