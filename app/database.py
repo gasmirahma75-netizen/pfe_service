@@ -5,10 +5,10 @@ def get_connection():
     try:
         connection = pymysql.connect(
             host='127.0.0.1',
-            port=3308,  # <--- AJOUTE ÇA
+            port=3308, 
             user='root',
             password='',
-            database='contracts_ai', # <--- METS LE MÊME NOM QUE DANS INDEX.JS
+            database='contracts_ai', 
             cursorclass=pymysql.cursors.DictCursor,
             charset='utf8mb4'
         )
@@ -16,32 +16,34 @@ def get_connection():
         print(f"❌ Erreur de connexion à MySQL : {e}")
         return None
 
-def save_contract_to_db(nom, montant, score, direction):
-    """Insère un nouveau contrat analysé dans la base de données."""
+# --- MISE À JOUR ICI : AJOUT DES DATES ---
+def save_contract_to_db(nom, montant, score, direction, date_debut, date_fin):
+    """Insère un contrat avec ses dates dans la base de données."""
     connection = get_connection()
     if connection is None:
         return False
         
     try:
         with connection.cursor() as cursor:
-            # Requête SQL d'insertion
-            sql = """INSERT INTO contracts (nom, montant, score_risque, direction) 
-                     VALUES (%s, %s, %s, %s)"""
+            # On ajoute date_debut et date_fin dans la requête SQL
+            sql = """INSERT INTO contracts (nom, montant, score_risque, direction, date_debut, date_fin) 
+                     VALUES (%s, %s, %s, %s, %s, %s)"""
             
-            # Exécution avec les paramètres
-            cursor.execute(sql, (nom, montant, score, direction))
+            # On passe les 6 paramètres au lieu de 4
+            cursor.execute(sql, (nom, montant, score, direction, date_debut, date_fin))
             
-            # CRUCIAL : Valider l'enregistrement dans la base
             connection.commit() 
-            print(f"✅ Succès : {nom} a été enregistré en base de données.")
+            print(f"✅ Succès : {nom} enregistré avec dates.")
             return True
             
     except Exception as e:
         print(f"❌ Erreur lors de l'insertion : {e}")
-        connection.rollback() # Annule en cas d'erreur
+        if connection:
+            connection.rollback()
         return False
     finally:
-        connection.close()
+        if connection:
+            connection.close()
 
 def get_all_contracts():
     """Récupère tous les contrats pour l'affichage du Dashboard."""
@@ -51,7 +53,6 @@ def get_all_contracts():
     
     try:
         with connection.cursor() as cursor:
-            # On trie par date décroissante pour avoir le plus récent en haut
             sql = "SELECT * FROM contracts ORDER BY created_at DESC"
             cursor.execute(sql)
             return cursor.fetchall()
@@ -59,4 +60,5 @@ def get_all_contracts():
         print(f"❌ Erreur lors de la lecture : {e}")
         return []
     finally:
-        connection.close()
+        if connection:
+            connection.close()

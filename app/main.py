@@ -5,15 +5,15 @@ from pydantic import BaseModel, EmailStr
 from fastapi.middleware.cors import CORSMiddleware
 from passlib.context import CryptContext
 import mysql.connector
-# Si database.py est dans le même dossier que main.py
+
+# Imports de vos fichiers locaux
 from .database import get_connection, save_contract_to_db
 from .pipeline import process_contract
+
 app = FastAPI(title="IA Audit System - La Poste Tunisienne")
 
-# Sécurité pour le hachage des mots de passe
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-# Activation des CORS pour Flutter
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -21,107 +21,95 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-# Exemple de connexion dans ton FastAPI
+
+# --- CONNEXION GLOBALE ---
+# Utilisée pour vérifier la disponibilité du service au démarrage
 conn = mysql.connector.connect(
     host="localhost",
     user="root",
     password="",
     database="contracts_ai",
-    port=3308  # <--- TRÈS IMPORTANT : Doit être 3308
+    port=3308  # Port spécifique à votre configuration
 )
-# --- SCHÉMAS DE VALIDATION ---
-class UserCreate(BaseModel):
-    username: str
-    email: EmailStr
-    password: str
-    role: str
 
+# --- SCHÉMAS ---
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
 
-# --- ROUTES AUTHENTIFICATION ---
+# Schéma nécessaire pour la route de modification
+class UserUpdate(BaseModel):
+    nom: str
+    email: str
 
-@app.post("/api/register", status_code=201)
-def register_user(user: UserCreate):
-    conn = get_connection()
-    if not conn:
-        raise HTTPException(status_code=500, detail="Erreur connexion base de données")
-    
-    try:
-        cursor = conn.cursor()
-        # 1. Vérifier si l'email existe déjà
-        cursor.execute("SELECT id FROM users WHERE email = %s", (user.email,))
-        if cursor.fetchone():
-            raise HTTPException(status_code=400, detail="Email déjà enregistré")
-        
-        # 2. Insérer le nouvel utilisateur
-        hashed_pwd = pwd_context.hash(user.password)
-        sql = "INSERT INTO users (username, email, password, role) VALUES (%s, %s, %s, %s)"
-        cursor.execute(sql, (user.username, user.email, hashed_pwd, user.role))
-        conn.commit()
-        return {"message": "Utilisateur créé avec succès"}
-    finally:
-        conn.close()
-
-@app.post("/api/login")
-def login_user(user: UserLogin):
-    conn = get_connection()
-    if not conn:
-        raise HTTPException(status_code=500, detail="Erreur connexion base de données")
-    
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, username, password, role FROM users WHERE email = %s", (user.email,))
-        db_user = cursor.fetchone() # Retourne un dictionnaire grâce à DictCursor
-
-        if not db_user or not pwd_context.verify(user.password, db_user['password']):
-            raise HTTPException(status_code=401, detail="Email ou mot de passe incorrect")
-        
-        return {
-            "status": "success",
-            "user": {
-                "id": db_user['id'], 
-                "username": db_user['username'], 
-                "role": db_user['role']
-            }
-        }
-    finally:
-        conn.close()
-
-# --- ROUTES IA & CONTRATS ---
+# --- ROUTES ---
 
 @app.post("/api/extract-text")
 async def extract_text(file: UploadFile = File(...)):
     try:
-        upload_dir = "uploads"
-        if not os.path.exists(upload_dir):
-            os.makedirs(upload_dir)
-
-        file_path = os.path.join(upload_dir, file.filename)
-        with open(file_path, "wb") as buffer:
+        # On enregistre temporairement le fichier reçu de Node.js[cite: 11]
+        temp_path = f"temp_{file.filename}"
+        with open(temp_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
-        # Appel du pipeline intelligent
-        result = process_contract(file_path)
+        # Appel du pipeline d'extraction (OCR + Regex)[cite: 11, 12]
+        result = process_contract(temp_path)
 
-        if os.path.exists(file_path):
-            os.remove(file_path)
+        # Nettoyage de la copie temporaire
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
             
-        return result
+        return result 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/save-contract")
 async def save_contract(data: dict):
-    # On utilise ta fonction save_contract_to_db de database.py
+    # On extrait les valeurs du dictionnaire envoyé par Flutter
     success = save_contract_to_db(
         nom=data.get('objet'),
-        montant=data.get('montant', 0.0),
-        score=data.get('risk_score', 0),
-        direction=data.get('direction', 'Inconnue')
+        montant=data.get('montant'),
+        score=data.get('risk_score', 10),
+        direction=data.get('direction'),
+        date_debut=data.get('date_debut'),
+        date_fin=data.get('date_fin')
     )
     
     if success:
-        return {"status": "success", "message": "Contrat enregistré en MySQL"}
-    raise HTTPException(status_code=500, detail="Échec de l'enregistrement")
+        return {"status": "success", "message": "Contrat enregistré"}
+    
+    raise HTTPException(status_code=500, detail="Erreur SQL")
+
+# --- NOUVELLES ROUTES POUR L'INTERFACE GESTION UTILISATEURS ---
+
+@app.get("/api/users")
+async def get_users():
+    db = get_connection()
+    try:
+        cursor = db.cursor(dictionary=True)
+        cursor.execute("SELECT id, nom_complet, email, role FROM users")
+        return cursor.fetchall()
+    finally:
+        db.close()
+
+@app.delete("/api/users/{user_id}")
+async def delete_user(user_id: int):
+    db = get_connection()
+    try:
+        cursor = db.cursor()
+        cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
+        db.commit()
+        return {"status": "success"}
+    finally:
+        db.close()
+
+@app.put("/api/users/{user_id}")
+async def update_user(user_id: int, user: UserUpdate):
+    db = get_connection()
+    try:
+        cursor = db.cursor()
+        cursor.execute("UPDATE users SET _complet = %s, email = %s WHERE id = %s", (user.nom_complet, user.email, user_id))
+        db.commit()
+        return {"status": "success"}
+    finally:
+        db.close()

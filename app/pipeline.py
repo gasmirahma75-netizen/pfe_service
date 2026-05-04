@@ -1,76 +1,81 @@
 import pytesseract
 from pdf2image import convert_from_path
+from PIL import Image
 import re
 import os
 
 # --- CONFIGURATION DES CHEMINS ---
+# Assure-toi que ces chemins sont corrects sur ta machine
 POPPLER_PATH = r"C:\poppler\poppler-25.12.0\Library\bin"
 TESSERACT_PATH = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 pytesseract.pytesseract.tesseract_cmd = TESSERACT_PATH
 
 def clean_numeric_string(val):
-    """Nettoie une chaîne pour la rendre compatible avec MySQL DECIMAL"""
-    val = val.replace(" ", "")
-    if "," in val and "." in val:
-        val = val.replace(",", "")
-    else:
-        val = val.replace(",", ".")
-    
-    val = "".join(c for c in val if c.isdigit() or c == '.')
-    
-    if val.count('.') > 1:
-        parts = val.split('.')
-        val = "".join(parts[:-1]) + "." + parts[-1]
-        
-    return val if val else "0.000"
+    """Nettoie une chaîne pour extraire uniquement le montant réel."""
+    if not val: return "0.000"
+    # Supprime tout sauf les chiffres, les points et les virgules
+    val = re.sub(r'[^\d,.]', '', val)
+    # Si on a à la fois point et virgule (ex: 1.250,500), on normalise
+    if ',' in val and '.' in val:
+        val = val.replace('.', '')
+    val = val.replace(',', '.')
+    return val
 
 def process_contract(path):
     try:
         if not os.path.exists(path):
             return {"status": "error", "message": f"Fichier introuvable : {path}"}
 
-        # 1. Conversion PDF en Images
-        try:
-            images = convert_from_path(path, dpi=250, poppler_path=POPPLER_PATH)
-        except Exception as e:
-            return {"status": "error", "message": f"Erreur Poppler : {str(e)}"}
-
+        # 1. GESTION MULTI-FORMAT (PDF ou IMAGE)
         full_text = ""
-        for img in images:
-            full_text += pytesseract.image_to_string(img, lang='fra+eng') + " "
+        if path.lower().endswith('.pdf'):
+            try:
+                images = convert_from_path(path, dpi=250, poppler_path=POPPLER_PATH)
+                for img in images:
+                    full_text += pytesseract.image_to_string(img, lang='fra+eng') + " "
+            except Exception as e:
+                return {"status": "error", "message": f"Erreur Poppler/PDF : {str(e)}"}
+        else:
+            img = Image.open(path)
+            full_text = pytesseract.image_to_string(img, lang='fra+eng')
 
+        # Nettoyage simple du texte pour faciliter la recherche Regex
         clean_text = " ".join(full_text.split())
 
-        # 2. EXTRACTION DES DATES
-        dates = re.findall(r"(\d{2}[/.-]\d{2}[/.-]\d{4})", clean_text)
+        # 2. EXTRACTION AMÉLIORÉE
 
-        # 3. EXTRACTION DU MONTANT
-        final_montant = "0.000"
-        regex_unite = r'(\d[\d\s,.]*)\s?(?:DT|TND|Dinars|Dinars Tunisiens)'
-        match_unite = re.search(regex_unite, clean_text, re.I)
+        # OBJET : Cherche après des mots clés et s'arrête avant les infos suivantes
+        # OBJET : (Code inchangé)
+        objet_pattern = r'(?:objet|titre|nature du contrat|concerne)\s*:?\s*(.*?)(?=\s(?:montant|direction|entre les soussignés|fait à|article|\.|\n))'
+        objet_match = re.search(objet_pattern, clean_text, re.I)
+        objet_final = objet_match.group(1).strip() if objet_match else "Objet non détecté"
 
-        if match_unite:
-            final_montant = clean_numeric_string(match_unite.group(1))
+        # --- PARTIE MONTANT MODIFIÉE ---
+        # On utilise une regex qui capture les chiffres et TOUS les espaces/points entre eux
+        # \d+(?:[\s.,]\d+)* -> capture un bloc de chiffres suivi de séparateurs et d'autres chiffres
+        montant_pattern = r'(\d+(?:[\s.,]\d+)*)\s?(?:DT|TND|EUR|€|USD|\$|Dinars?|Dollars?|Euros?)'
+        match_montant = re.search(montant_pattern, clean_text, re.I)
         
-        if final_montant == "0.000":
-            regex_motcle = r'(?:montant|total|somme|prix).*?(\d[\d\s,.]*\d)'
-            match_motcle = re.search(regex_motcle, clean_text, re.I)
-            if match_motcle:
-                final_montant = clean_numeric_string(match_motcle.group(1))
+        if match_montant:
+            # On récupère le bloc complet (ex: "3 000 000 DT")
+            final_montant = match_montant.group(0).strip()
+        else:
+            final_montant = "0.000"
+        # -------------------------------
 
-        # 4. EXTRACTION DE L'OBJET
-        objet_match = re.search(r'(?:objet|nature du contrat|titre).*?:\s?([^.]*)', clean_text, re.I)
-        objet_final = objet_match.group(1).strip() if objet_match else "Contrat de Maintenance"
-
+        # DATES : (Code inchangé)
+        dates = re.findall(r"(\d{2}[/.-]\d{2}[/.-]\d{4})", clean_text)
+        
+        # 3. STRUCTURE DE RÉPONSE
         return {
             "status": "success",
-            "objet": objet_final[:100],
+            "objet": objet_final[:150],
             "direction": "La Poste Tunisienne",
-            "montant": final_montant,
+            "montant": final_montant, # Affichera "3 000 000 DT" au lieu de "3"
             "date_debut": dates[0] if len(dates) > 0 else "01/01/2026",
             "date_fin": dates[1] if len(dates) > 1 else "31/12/2026",
-            "risk_score": 10
+            "risk_score": 10,
+            "raw_text_preview": clean_text[:200]
         }
-
     except Exception as e:
-        return {"status": "error", "message": str(e)}
+        return {"status": "error", "message": f"Erreur Pipeline : {str(e)}"}
